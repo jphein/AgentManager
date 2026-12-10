@@ -47,7 +47,7 @@ npm run test:watch    # vitest in watch mode
 ## Coding standards
 - **Linting/formatting**: Biome (configured in `biome.json`). No ESLint/Prettier.
 - **Error handling**: Use `err: unknown` in catch blocks, never `err: any`. Use `errorMessage()` from `src/types.ts` to safely extract messages.
-- **Types**: Avoid `any` - use proper types or `unknown` with type guards. Use `AuthenticatedRequest` for typed Express requests with user context.
+- **Types**: Avoid `any` - use proper types or `unknown` with type guards. Use `AuthenticatedRequest` for typed Express requests with user context. Mechanism: biome.json (linter noExplicitAny, "warn") run by "npm run check".
 - **Testing**: Vitest. Test files live alongside source as `*.test.ts`. Run `npm test` before pushing.
 - **Imports**: Use `node:` prefix for Node.js built-ins (e.g. `import fs from "node:fs"`).
 - **Formatting**: 2-space indentation, double quotes, semicolons, 120-char line width.
