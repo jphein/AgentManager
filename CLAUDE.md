@@ -44,6 +44,8 @@ npm run test          # vitest (unit tests)
 npm run test:watch    # vitest in watch mode
 ```
 
+**Merge gate on this fork: `scripts/local-gate.sh`** (GitHub Actions are off on the fork; upstream's CI is unchanged). It runs ci.yml's stages in the same order on our own host (Node 20 via mise) and ends with one verdict line about the exact sha: `local-gate <sha> PASS|FAIL …`. A red already on main is passed as `--known-red <stage>`, named in the verdict. Its own tests: `bash scripts/local-gate.test.sh`. Mechanism: the verdict is posted as the PR's `local-gate` commit status before merge.
+
 ## Coding standards
 - **Linting/formatting**: Biome (configured in `biome.json`). No ESLint/Prettier.
 - **Error handling**: Use `err: unknown` in catch blocks, never `err: any`. Use `errorMessage()` from `src/types.ts` to safely extract messages.
