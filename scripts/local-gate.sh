@@ -8,7 +8,7 @@
 # Output: one line per stage, `local-gate <stage> rc=<n> <secs>s`, then ONE verdict line about the exact commit:
 #   local-gate <40-hex sha> PASS [known-red <stage>…]   (exit 0)
 #   local-gate <40-hex sha> FAIL <stage>…               (exit 1)
-# Exit 2: usage, a dirty tree (the verdict must be about the sha and nothing else), or a known red on an install stage.
+# Exit 2: usage, a dirty tree incl. untracked files (the verdict must be about the sha and nothing else), or a known red on an install stage.
 # An install failure stops the run (no later stage could mean anything); any other red does not, so every stage reports.
 # A --known-red stage that passes is said ("known-red <stage> is green: drop the flag"), so the exception cannot outlive
 # its cause unseen. Stage output goes to stderr in full; stdout carries only the lines above.
@@ -32,8 +32,8 @@ done
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "local-gate: not in a git repo" >&2; exit 2; }
 cd "$root" || exit 2
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "local-gate: the tree has uncommitted changes; the verdict must be about $(git rev-parse --short HEAD) alone" >&2
+if [ -n "$(git status --porcelain --untracked-files=all)" ]; then   # untracked files can change the build too; ignored ones (node_modules) do not count
+  echo "local-gate: the tree has uncommitted or untracked files; the verdict must be about $(git rev-parse --short HEAD) alone" >&2
   exit 2
 fi
 sha=$(git rev-parse HEAD)

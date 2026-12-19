@@ -81,6 +81,12 @@ echo y >>"$r/a"; : >"$work/log"; STUB_FAIL= run "$r"
 [ "$rc" = 2 ] && ok "dirty tree refused (exit 2)" || no "dirty tree refused (rc=$rc)" "$out"
 [ -s "$work/log" ] && no "a stage ran on a dirty tree" "$(cat "$work/log")" || ok "nothing ran on a dirty tree"
 git -C "$r" checkout -q -- a
+# an untracked (not ignored) file can change lint, test or build: refused too; an ignored one (node_modules) is fine
+echo z >"$r/stray.ts"; : >"$work/log"; STUB_FAIL= run "$r"
+[ "$rc" = 2 ] && [ ! -s "$work/log" ] && ok "untracked file refused" || no "untracked file refused (rc=$rc)" "$out"
+rm -f "$r/stray.ts"; echo node_modules/ >"$r/.git/info/exclude"; mkdir -p "$r/node_modules"; echo y >"$r/node_modules/x"
+: >"$work/log"; STUB_FAIL= run "$r"
+[ "$rc" = 0 ] && ok "ignored files do not block" || no "ignored node_modules blocked (rc=$rc)" "$out"
 
 # 6. unknown option → usage, exit 2
 STUB_FAIL= run "$r" --bogus
