@@ -359,7 +359,18 @@ RUNENV="STUB_SWAP=build STUB_SWAP_TO=$work/otherwt" run "$rs"
   no "other worktree removed (rc=$rc): $(git -C "$rs" worktree list)" "$out"
 [ "$(git -C "$rs" worktree list | wc -l)" = 2 ] && [ -z "$(ls -A "$work/tmp")" ] &&
   ok "...and this run's own registration and temp dir are still gone" || no "leftovers after swap: $(git -C "$rs" worktree list) / $(ls -A "$work/tmp")"
+# ...and the gate itself declined the path (git 2.43 also refuses it, "does not point back", so the end state alone
+# cannot tell a gate that asked git to remove the swapped path from one that did not; its own line can)
+grep -q "is no longer the checkout this run made" <<<"$out" &&
+  ok "...the gate declined to remove the swapped path by name" || no "gate did not decline the swapped path" "$out"
 git -C "$rs" worktree remove -f -f "$work/otherwt" 2>/dev/null; rm -rf "$work/otherwt"
+
+# 6g. cleanup leaves the checkout before removing it: a /bin/sh program first on PATH (an rm stand-in, as some agent
+# harnesses install) must not start in a deleted directory ("sh: 0: getcwd() failed" in the gate's output)
+mkdir -p "$work/bin-shrm"; printf '#!/bin/sh\nexec /bin/rm "$@"\n' >"$work/bin-shrm/rm"; chmod +x "$work/bin-shrm/rm"
+RUNPATH="$work/bin-shrm:$P" run "$r"
+[ "$rc" = 0 ] && ! grep -q getcwd <<<"$out" && [ -z "$(ls -A "$work/tmp")" ] &&
+  ok "a /bin/sh rm first on PATH: no getcwd error, nothing left" || no "getcwd error or leftovers (rc=$rc)" "$out"
 
 # 7. usage
 run "$r" --bogus

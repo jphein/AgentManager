@@ -124,6 +124,8 @@ src=$tmp/src made= adm= admgit= srcid=
 # run's own administrative entry (recorded at creation; only while its gitdir file still names $src/.git) and the temp
 # dir, and touches nothing else.
 cleanup() {
+  cd "$root" 2>/dev/null || cd /       # out of the checkout first: a program started after its removal (a /bin/sh
+                                       # wrapper such as an rm stand-in) would otherwise start in a deleted directory
   if [ -n "$made" ]; then
     if [ ! -L "$src" ] && [ "$(stat -c %d:%i "$src" 2>/dev/null)" = "$srcid" ]; then
       git -C "$root" worktree remove -f -f "$src" >/dev/null 2>&1
