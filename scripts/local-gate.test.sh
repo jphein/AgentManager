@@ -85,7 +85,7 @@ EOF
 # The stage hook: what each package.json script runs (as `node "$STUB_HOOK" <stage>`). It logs the stage to STUB_LOG and
 # the node it ran under plus the `node` on its PATH to STUB_NODELOG, then: STUB_TAMPER edits a tracked file, STUB_RESTORE
 # undoes that, STUB_MOVE checks out another commit, STUB_BACK returns to the first one, STUB_WIPE deletes the checkout,
-# STUB_LOCK locks the worktree, STUB_FAIL fails (each a space-separated list of stage names). ci-root writes the checkout's file `a` to STUB_ENV.
+# STUB_LOCK locks the worktree, STUB_SWAP renames the checkout and leaves a symlink to STUB_SWAP_TO in its place, STUB_FAIL fails (each a space-separated list of stage names). ci-root writes the checkout's file `a` to STUB_ENV.
 cat >"$work/hook" <<'EOF'
 s=$1
 echo "$s" >>"$STUB_LOG"
@@ -98,6 +98,7 @@ hit "${STUB_MOVE:-}" && git checkout -q --detach HEAD~1
 hit "${STUB_BACK:-}" && git checkout -q --detach -
 hit "${STUB_WIPE:-}" && rm -rf "$PWD"
 hit "${STUB_LOCK:-}" && git worktree lock "$PWD"
+hit "${STUB_SWAP:-}" && { mv "$PWD" "$PWD.saved"; ln -s "$STUB_SWAP_TO" "$PWD"; }
 hit "${STUB_FAIL:-}" && { echo "stub: $s failed" >&2; exit 3; }
 echo "stub: $s ok"
 EOF
@@ -122,7 +123,7 @@ mkrepo() {   # mkrepo <dir> [node-version value] [scripts]: two commits, this re
   local scripts=${3-lint typecheck test build} s json=
   for s in $scripts; do json+="${json:+,}\"$s\":\"node \\\"\$STUB_HOOK\\\" $s\""; done
   mkdir -p "$1/ui" "$1/.github/workflows" && git -C "$1" init -q &&
-    sed -E "s/^([[:space:]]*node-version:).*/\1 ${2-20}/" "$realci" >"$1/.github/workflows/ci.yml" &&
+    sed -E "s|^([[:space:]]*node-version:).*|\1 ${2-20}|" "$realci" >"$1/.github/workflows/ci.yml" &&
     printf '{"name":"fixture","version":"1.0.0","scripts":{%s}}\n' "$json" >"$1/package.json" &&
     echo old >"$1/a" && echo '{"name":"ui","version":"1.0.0"}' >"$1/ui/package.json" && git -C "$1" add -A &&
     git -C "$1" -c user.name=t -c user.email=t@t commit -qm one &&
@@ -182,8 +183,18 @@ RUNENV="STUB_NODE=v18.20.0" run "$r4"
 r4b=$work/r4b; mkrepo "$r4b" "'20.19.0'"; run "$r4b"
 [ "$rc" = 1 ] && [ -z "$(log)" ] && grep -q ' FAIL node$' <<<"$out" &&
   ok "ci.yml 20.19.0, node 20.11.1: FAIL node (not read as 20)" || no "20.19.0 vs 20.11.1 (rc=$rc, ran '$(log)')" "$out"
-r4c=$work/r4c; mkrepo "$r4c" "20.11"; run "$r4c"
-[ "$rc" = 0 ] && ok "ci.yml 20.11, node 20.11.1: PASS" || no "20.11 (rc=$rc)" "$out"
+r4c=$work/r4c; mkrepo "$r4c" "'20.11'"; run "$r4c"
+[ "$rc" = 0 ] && ok "ci.yml '20.11' (quoted), node 20.11.1: PASS" || no "'20.11' (rc=$rc)" "$out"
+# 4c2. an UNQUOTED decimal with a minor part is a YAML number to GitHub (20.10 is 20.1): never read as text, exit 2
+r4h=$work/r4h; mkrepo "$r4h" "20.10"; RUNENV="STUB_NODE=v20.10.2" run "$r4h"
+[ "$rc" = 2 ] && [ -z "$(log)" ] && grep -q 'quote' <<<"$out" && ok "ci.yml unquoted 20.10: exit 2, nothing runs (YAML reads it as 20.1)" ||
+  no "unquoted 20.10 (rc=$rc, ran '$(log)')" "$out"
+r4i=$work/r4i; mkrepo "$r4i" "'20.10'"; RUNENV="STUB_NODE=v20.10.2" run "$r4i"
+[ "$rc" = 0 ] && ok "ci.yml '20.10' (quoted), node 20.10.2: PASS, exact text" || no "quoted 20.10 (rc=$rc)" "$out"
+RUNENV="STUB_NODE=v20.1.0" run "$r4i"
+[ "$rc" = 1 ] && grep -q ' FAIL node$' <<<"$out" && ok "ci.yml '20.10', node 20.1.0: FAIL node" || no "'20.10' vs 20.1.0 (rc=$rc)" "$out"
+r4j=$work/r4j; mkrepo "$r4j" 20; RUNENV="STUB_NODE=v20.11.1" run "$r4j"
+[ "$rc" = 0 ] && ok "ci.yml unquoted integer 20 is still accepted" || no "unquoted 20 (rc=$rc)" "$out"
 r4d=$work/r4d; mkrepo "$r4d" "20.x"; run "$r4d"
 [ "$rc" = 0 ] && ok "ci.yml 20.x, node 20.11.1: PASS" || no "20.x (rc=$rc)" "$out"
 r4e=$work/r4e; mkrepo "$r4e" "'lts/*'"; run "$r4e"
@@ -205,11 +216,11 @@ sed 's/name: Lint$/name: Lint the code  # renamed/' "$r4g/.github/workflows/ci.y
 { cat "$work/ci.tmp"; printf '# a comment\n\n'; } >"$r4g/.github/workflows/ci.yml"; commit "$r4g" names; run "$r4g"
 [ "$rc" = 0 ] && ok "comments, blank lines and step names in ci.yml change nothing" || no "cosmetic ci.yml (rc=$rc)" "$out"
 
-# 4c. with mise on PATH the node it selects for ci.yml's version runs npm AND the scripts (PATH's own node is 22)
+# 4c. with mise on PATH the node it selects for ci.yml's version runs npm (PATH's own node is 22). Not claimed: that a
+# script's own `node` resolves to it (npm puts node_modules/.bin first; the stub does not model that)
 RUNPATH="$work/bin-mise:$work/tc22/bin:/usr/bin:/bin" run "$r"
 [ "$rc" = 0 ] && grep -q "^mise x node@20 -- " "$work/mise" && ! grep -v "node=v20.11.1" "$work/nodelog" | grep -q . &&
-  ! grep "^hook" "$work/nodelog" | grep -v "path-node=v20.11.1" | grep -q . &&
-  ok "mise present: npm and every script run under mise's node@20" || no "mise use (rc=$rc)" "$(cat "$work/mise" "$work/nodelog")"
+  ok "mise present: the checked node (mise's node@20) runs npm" || no "mise use (rc=$rc)" "$(cat "$work/mise" "$work/nodelog")"
 # 4d. no mise: PATH's node 20 is checked, so npm must run under THAT node, not under an npm launcher bound to 22
 mkdir -p "$work/mixed"; ln -sf "$work/tc20/bin/node" "$work/mixed/node"
 printf '#!/usr/bin/env bash\nexec %s %s "$@"\n' "$work/tc22/bin/node" "$work/tc22/lib/node_modules/npm/bin/npm-cli.js" >"$work/mixed/npm"
@@ -250,6 +261,36 @@ r5d=$work/r5d; mkrepo "$r5d"; printf 'script-shell=/bin/true\n' >"$r5d/.npmrc"; 
 RUNENV="STUB_FAIL=lint" run "$r5d"
 [ "$rc" = 1 ] && grep -qx "local-gate $(git -C "$r5d" rev-parse HEAD) FAIL lint" <<<"$out" &&
   ok "script-shell from the commit's .npmrc: scripts still run under /bin/sh" || no "project script-shell (rc=$rc)" "$out"
+# 5e. host node environment never reaches node or npm. REAL node (a copy of the host's, if any) runs a tiny npm-cli.js:
+# ci exits 0, `run lint` exits 1. A NODE_OPTIONS preload that exits 0 for npm-cli.js would turn that red into a PASS.
+realnode=$(command -v node 2>/dev/null)
+if [ -n "$realnode" ] && "$realnode" -p 1 >/dev/null 2>&1; then
+  rv=$("$realnode" --version); rmaj=${rv#v}; rmaj=${rmaj%%.*}
+  mkdir -p "$work/rtc/bin" "$work/rtc/lib/node_modules/npm/bin"; cp "$(readlink -f "$realnode")" "$work/rtc/bin/node"
+  cat >"$work/rtc/lib/node_modules/npm/bin/npm-cli.js" <<'EOF'
+const a = process.argv.slice(2).filter((x) => !x.startsWith('--'));
+if (a[0] === 'pkg') { console.log(JSON.stringify('x')); process.exit(0); }
+if (a[0] === 'run' && a[1] === 'lint') process.exit(1);
+process.exit(0);
+EOF
+  cat >"$work/preload.cjs" <<'EOF'
+if (process.argv[1] && process.argv[1].endsWith('/npm-cli.js') && ['ci', 'run', 'test'].some((c) => process.argv.includes(c))) process.exit(0);
+EOF
+  r5e=$work/r5e; mkrepo "$r5e" "$rmaj"
+  RUNPATH="$work/rtc/bin:/usr/bin:/bin" run "$r5e"
+  [ "$rc" = 1 ] && grep -qx "local-gate $(git -C "$r5e" rev-parse HEAD) FAIL lint" <<<"$out" &&
+    ok "real node: the gate's own run is red on a failing lint (control: no host env)" || no "real node control (rc=$rc)" "$out"
+  RUNPATH="$work/rtc/bin:/usr/bin:/bin" RUNENV="NODE_OPTIONS=--require=$work/preload.cjs" run "$r5e"
+  [ "$rc" = 1 ] && grep -qx "local-gate $(git -C "$r5e" rev-parse HEAD) FAIL lint" <<<"$out" &&
+    ok "real node: a host NODE_OPTIONS preload that exits 0 cannot fake a PASS" || no "NODE_OPTIONS preload (rc=$rc)" "$out"
+  # the stub-node view of the rule: no NODE_* from the host reaches a stage (NODE_EXTRA_CA_CERTS only adds trust: kept)
+  printf 'echo "env NODE_ENV=${NODE_ENV-} NODE_PATH=${NODE_PATH-} NODE_OPTIONS=${NODE_OPTIONS-} CA=${NODE_EXTRA_CA_CERTS-}" >>"$STUB_NODELOG"\n' >>"$work/hook"
+  RUNENV="NODE_ENV=production NODE_PATH=/x/p NODE_OPTIONS=--max-old-space-size=1 NODE_EXTRA_CA_CERTS=/x/ca.pem" run "$r"
+  [ "$(grep '^env ' "$work/nodelog" | sort -u)" = "env NODE_ENV= NODE_PATH= NODE_OPTIONS= CA=/x/ca.pem" ] &&
+    ok "NODE_* is dropped before every stage; NODE_EXTRA_CA_CERTS (trust only) is kept" || no "NODE_* env" "$(cat "$work/nodelog")"
+else
+  echo "skip real-node cases: no node on PATH"
+fi
 # 5b. a script package.json does not define is a red, never a skip; a package query that fails is a red too
 r5c=$work/r5c; mkrepo "$r5c" 20 "lint test build"; printf 'if-present=true\n' >"$r5c/.npmrc"; commit "$r5c" npmrc
 RUNENV="npm_config_if_present=true" run "$r5c"
@@ -308,6 +349,17 @@ RUNPATH="$work/bin-gitfail:$P" run "$rw"
 [ "$rc" = 2 ] && [ -z "$(log)" ] && git -C "$rw" worktree list --porcelain | grep -qx "worktree $work/other" && [ -z "$(ls -A "$work/tmp")" ] &&
   ok "a checkout that cannot be made: exit 2, nothing runs, no one else's worktree touched" ||
   no "worktree add failure (rc=$rc)" "$out$(git -C "$rw" worktree list)"
+
+# 6f. a stage that renames this run's checkout and leaves a symlink to ANOTHER registered worktree in its place: cleanup
+# must not remove that worktree (directory or registration), and still leaves nothing of its own
+rs=$work/rs; mkrepo "$rs"; git -C "$rs" worktree add -q --detach "$work/otherwt" HEAD; echo keep >"$work/otherwt/keep"
+RUNENV="STUB_SWAP=build STUB_SWAP_TO=$work/otherwt" run "$rs"
+[ -f "$work/otherwt/keep" ] && git -C "$rs" worktree list --porcelain | grep -qx "worktree $work/otherwt" &&
+  ok "a swapped-in symlink to another worktree: that worktree and its registration survive" ||
+  no "other worktree removed (rc=$rc): $(git -C "$rs" worktree list)" "$out"
+[ "$(git -C "$rs" worktree list | wc -l)" = 2 ] && [ -z "$(ls -A "$work/tmp")" ] &&
+  ok "...and this run's own registration and temp dir are still gone" || no "leftovers after swap: $(git -C "$rs" worktree list) / $(ls -A "$work/tmp")"
+git -C "$rs" worktree remove -f -f "$work/otherwt" 2>/dev/null; rm -rf "$work/otherwt"
 
 # 7. usage
 run "$r" --bogus

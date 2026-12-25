@@ -16,7 +16,10 @@
 # Node: node-version from that ci.yml, as setup-node reads it: 20 or 20.x is any 20, 20.19 is any 20.19.x, 20.19.0 is
 # exactly that; anything else (lts/*, an expression) is exit 2. With mise on PATH the node is `mise x node@<version>`'s,
 # otherwise PATH's. Its `--version` must match, or the verdict is FAIL node before any stage. That same node binary runs
-# the npm installed beside it (never an `npm` found on PATH), and its directory leads PATH for every script.
+# the npm installed beside it (never an `npm` found on PATH), and its directory leads the PATH npm starts with. Claimed:
+# the checked node runs npm. Not claimed: that a script's own `node` is that one (npm puts node_modules/.bin first).
+# Unquoted node-version with a minor part (20.10: YAML reads 20.1) is exit 2; write '20.10'. Host NODE_* and npm_config_*
+# environment is dropped (NODE_EXTRA_CA_CERTS excepted: it only adds trust).
 #
 # npm: no host npm configuration reaches a stage: every npm_config_* variable is dropped and the user and global npmrc
 # are empty files of this run. On npm's command line, so not even the commit's own .npmrc can change them: scripts run
@@ -45,7 +48,14 @@ usage() { echo "usage: local-gate.sh [<commit>]" >&2; exit 2; }
 [ $# -le 1 ] || usage
 rev=${1:-HEAD}
 case "$rev" in -*) usage ;; esac
-for v in $(compgen -e); do case "${v,,}" in npm_config_*) unset "$v" ;; esac; done
+# Host environment that node or npm consume: every npm_config_* (any case), and every NODE_* but NODE_EXTRA_CA_CERTS.
+# NODE_OPTIONS (a --require preload can exit 0 for npm), NODE_PATH, NODE_ENV (production skips devDependencies),
+# NODE_TLS_REJECT_UNAUTHORIZED, NODE_PRESERVE_SYMLINKS and the rest change what runs or what is trusted; CI has none.
+# NODE_EXTRA_CA_CERTS only adds trusted CAs (a proxy's), so it stays. Cleared before node is first run.
+for v in $(compgen -e); do
+  case "${v,,}" in npm_config_*) unset "$v" ;; esac
+  case "$v" in NODE_EXTRA_CA_CERTS) ;; NODE_*) unset "$v" ;; esac
+done
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "local-gate: not in a git repo" >&2; exit 2; }
 sha=$(git -C "$root" rev-parse --verify -q "$rev^{commit}") || { echo "local-gate: $rev is not a commit" >&2; exit 2; }
@@ -95,21 +105,40 @@ if [ "$(canon <<<"$yml")" != "$WORKFLOW" ]; then
   exit 2
 fi
 want=$(sed -nE 's/\r$//; s/^[[:space:]]*node-version:[[:space:]]*//p' <<<"$yml")
-want=${want%"${want##*[![:space:]]}"}; want=${want#[\"\']}; want=${want%[\"\']}; want=${want%.x}
+want=${want%"${want##*[![:space:]]}"}
+# GitHub reads the workflow as YAML: an unquoted 20.10 is the number 20.1. Refuse an unquoted decimal with a minor part
+# (quoted, 20.x, an integer major and a three-part version are all strings or integers: read exactly).
+if [[ "$want" =~ ^[0-9]+\.[0-9]+$ ]]; then
+  echo "local-gate: node-version $want in ci.yml at $sha is an unquoted YAML number (20.10 reads as 20.1); quote it: '$want'" >&2
+  exit 2
+fi
+want=${want#[\"\']}; want=${want%[\"\']}; want=${want%.x}
 [[ "$want" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
   { echo "local-gate: node-version '$want' in ci.yml at $sha is not a version this script reads (20, 20.x, 20.19, 20.19.0)" >&2; exit 2; }
 
 tmp=$(mktemp -d "${TMPDIR:-$HOME/.cache}/local-gate.XXXXXX") || exit 2
-src=$tmp/src made=
-# cleanup removes this run's worktree only (-f -f: even one a stage locked); never a prune, which would also drop other
-# worktrees' stale registrations
+src=$tmp/src made= adm= admgit= srcid=
+# cleanup removes this run's worktree only, never a prune (which would drop other worktrees' stale registrations). It
+# does so by PATH only while $src is still the directory created (not a symlink, same device:inode): a stage that
+# renamed it and left a symlink to another worktree would otherwise make git remove THAT one. Otherwise it deletes this
+# run's own administrative entry (recorded at creation; only while its gitdir file still names $src/.git) and the temp
+# dir, and touches nothing else.
 cleanup() {
-  [ -n "$made" ] && git -C "$root" worktree remove -f -f "$src" >/dev/null 2>&1
+  if [ -n "$made" ]; then
+    if [ ! -L "$src" ] && [ "$(stat -c %d:%i "$src" 2>/dev/null)" = "$srcid" ]; then
+      git -C "$root" worktree remove -f -f "$src" >/dev/null 2>&1
+    else
+      echo "local-gate: $src is no longer the checkout this run made; removing only its own registration" >&2
+    fi
+    if [ -d "$adm" ] && [ ! -L "$adm" ] && [ "$(cat "$adm/gitdir" 2>/dev/null)" = "$admgit" ]; then rm -rf "$adm"; fi
+  fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT
 git -C "$root" worktree add -q --detach "$src" "$sha" >&2 || { echo "local-gate: cannot check out $sha" >&2; exit 2; }
 made=1
+adm=$(git -C "$src" rev-parse --absolute-git-dir 2>/dev/null) && admgit=$(cat "$adm/gitdir" 2>/dev/null) &&
+  srcid=$(stat -c %d:%i "$src" 2>/dev/null) && [ -n "$admgit" ] && [ -n "$srcid" ] || { echo "local-gate: cannot identify the checkout made" >&2; exit 2; }
 cd "$src" || exit 2
 : >"$tmp/user.npmrc"; : >"$tmp/global.npmrc"
 
