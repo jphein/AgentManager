@@ -99,6 +99,7 @@ hit "${STUB_BACK:-}" && git checkout -q --detach -
 hit "${STUB_WIPE:-}" && rm -rf "$PWD"
 hit "${STUB_LOCK:-}" && git worktree lock "$PWD"
 hit "${STUB_SWAP:-}" && { mv "$PWD" "$PWD.saved"; ln -s "$STUB_SWAP_TO" "$PWD"; }
+hit "${STUB_MOVEIN:-}" && { mv "$PWD" "$PWD.saved"; mv "$STUB_MOVEIN_FROM" "$PWD"; }
 hit "${STUB_FAIL:-}" && { echo "stub: $s failed" >&2; exit 3; }
 echo "stub: $s ok"
 EOF
@@ -364,6 +365,24 @@ RUNENV="STUB_SWAP=build STUB_SWAP_TO=$work/otherwt" run "$rs"
 grep -q "is no longer the checkout this run made" <<<"$out" &&
   ok "...the gate declined to remove the swapped path by name" || no "gate did not decline the swapped path" "$out"
 git -C "$rs" worktree remove -f -f "$work/otherwt" 2>/dev/null; rm -rf "$work/otherwt"
+
+# 6h. a stage that renames this run's checkout and MOVES another worktree's directory (not a symlink) into its place
+# (xreview #6 r4): FAIL checkout-changed, and cleanup deletes nothing it did not make: the moved-in directory and its
+# file survive (the temp dir is kept, with a line saying so); this run's own checkout and registration are gone
+rm2=$work/rm2; mkrepo "$rm2"; git -C "$rm2" worktree add -q --detach "$work/movein" HEAD; echo keep >"$work/movein/keep"
+RUNENV="STUB_MOVEIN=build STUB_MOVEIN_FROM=$work/movein" run "$rm2"
+left=$(ls -d "$work"/tmp/local-gate.*/src 2>/dev/null | head -n 1)
+[ "$rc" = 1 ] && grep -q "FAIL checkout-changed" <<<"$out" &&
+  ok "a checkout replaced by another directory: FAIL checkout-changed" || no "moved-in directory (rc=$rc)" "$out"
+[ -n "$left" ] && [ -f "$left/keep" ] && grep -q "holds something this run did not make" <<<"$out" &&
+  ok "...the moved-in directory and its file survive cleanup, the temp dir is kept with a line" ||
+  no "moved-in directory deleted by cleanup" "$out"
+[ -n "$left" ] && ! ls -d "$work"/tmp/local-gate.*/src.saved >/dev/null 2>&1 &&
+  ! git -C "$rm2" worktree list --porcelain | grep -qxF "worktree $left" &&
+  ok "...and this run's own checkout (renamed) and registration are gone" ||
+  no "own checkout left: $(ls -A "${left%/src}" 2>/dev/null) / $(git -C "$rm2" worktree list)" "$out"
+[ -n "$left" ] && rm -rf "${left%/src}"
+git -C "$rm2" worktree prune 2>/dev/null
 
 # 6g. cleanup leaves the checkout before removing it: a /bin/sh program first on PATH (an rm stand-in, as some agent
 # harnesses install) must not start in a deleted directory ("sh: 0: getcwd() failed" in the gate's output)

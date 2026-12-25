@@ -117,7 +117,7 @@ want=${want#[\"\']}; want=${want%[\"\']}; want=${want%.x}
   { echo "local-gate: node-version '$want' in ci.yml at $sha is not a version this script reads (20, 20.x, 20.19, 20.19.0)" >&2; exit 2; }
 
 tmp=$(mktemp -d "${TMPDIR:-$HOME/.cache}/local-gate.XXXXXX") || exit 2
-src=$tmp/src made= adm= admgit= srcid=
+src=$tmp/src made= adm= admgit= srcid= npmids=
 # cleanup removes this run's worktree only, never a prune (which would drop other worktrees' stale registrations). It
 # does so by PATH only while $src is still the directory created (not a symlink, same device:inode): a stage that
 # renamed it and left a symlink to another worktree would otherwise make git remove THAT one. Otherwise it deletes this
@@ -134,7 +134,21 @@ cleanup() {
     fi
     if [ -d "$adm" ] && [ ! -L "$adm" ] && [ "$(cat "$adm/gitdir" 2>/dev/null)" = "$admgit" ]; then rm -rf "$adm"; fi
   fi
-  rm -rf "$tmp"
+  # The temp dir is never removed recursively (xreview #6 r4: a stage that moved another worktree's directory to $src
+  # would have it deleted with the temp dir). Only what this run made goes: its checkout, found by device:inode under
+  # whatever name a stage left it; its two npmrc files, by device:inode; symlinks (unlinking one never touches its
+  # target). Anything else stays, and so does the temp dir, with one line saying so.
+  local e id
+  for e in "$tmp"/* "$tmp"/.[!.]* "$tmp"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    if [ -L "$e" ]; then rm -f -- "$e"; continue; fi
+    id=$(stat -c %d:%i -- "$e" 2>/dev/null) || continue
+    if [ -d "$e" ] && [ -n "$srcid" ] && [ "$id" = "$srcid" ]; then rm -rf -- "$e"
+    elif [ -f "$e" ] && [ -n "$npmids" ]; then
+      case " $npmids " in *" $id "*) rm -f -- "$e" ;; esac
+    fi
+  done
+  rmdir -- "$tmp" 2>/dev/null || echo "local-gate: left $tmp: it holds something this run did not make" >&2
 }
 trap cleanup EXIT
 git -C "$root" worktree add -q --detach "$src" "$sha" >&2 || { echo "local-gate: cannot check out $sha" >&2; exit 2; }
@@ -143,6 +157,7 @@ adm=$(git -C "$src" rev-parse --absolute-git-dir 2>/dev/null) && admgit=$(cat "$
   srcid=$(stat -c %d:%i "$src" 2>/dev/null) && [ -n "$admgit" ] && [ -n "$srcid" ] || { echo "local-gate: cannot identify the checkout made" >&2; exit 2; }
 cd "$src" || exit 2
 : >"$tmp/user.npmrc"; : >"$tmp/global.npmrc"
+npmids="$(stat -c %d:%i "$tmp/user.npmrc") $(stat -c %d:%i "$tmp/global.npmrc")" || exit 2
 
 failed=()
 verdict() {
@@ -166,8 +181,9 @@ npmx() {   # npmx <npm args…>: the checked node runs its own npm, with no host
   PATH="$nodedir:$PATH" "$nodebin" "$npmcli" --userconfig="$tmp/user.npmrc" --globalconfig="$tmp/global.npmrc" \
     --script-shell=/bin/sh --ignore-scripts=false "$@"
 }
-same_tree() {   # still $sha, no tracked file changed (build output is ignored)
+same_tree() {   # still $sha, no tracked file changed (build output is ignored), and the checkout is still at its path
   local now st
+  [ ! -L "$src" ] && [ "$(stat -c %d:%i "$src" 2>/dev/null)" = "$srcid" ] && [ "$(stat -c %d:%i . 2>/dev/null)" = "$srcid" ] &&
   now=$(git rev-parse HEAD 2>/dev/null) && st=$(git status --porcelain --untracked-files=no 2>/dev/null) &&
     [ "$now" = "$sha" ] && [ -z "$st" ]
 }
